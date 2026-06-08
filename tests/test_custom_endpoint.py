@@ -1,14 +1,19 @@
 import ast
 import base64
 import importlib
+from io import BytesIO
 import json
 import sys
 import types
 import unittest
 from pathlib import Path
 
+from PIL import Image as PILImage
+
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
+TEST_DATA_DIR = Path("/tmp/astrbot_plugin_omnidraw_test_data")
+TEST_DATA_DIR.mkdir(parents=True, exist_ok=True)
 PACKAGE_NAME = PLUGIN_DIR.name
 PACKAGE_PARENT = PLUGIN_DIR.parent
 sys.path.insert(0, str(PACKAGE_PARENT))
@@ -130,6 +135,7 @@ openai_impl_module = importlib.import_module(f"{PACKAGE_NAME}.providers.openai_i
 openai_chat_module = importlib.import_module(f"{PACKAGE_NAME}.providers.openai_chat_impl")
 provider_factory_module = importlib.import_module(f"{PACKAGE_NAME}.providers")
 chain_manager_module = importlib.import_module(f"{PACKAGE_NAME}.core.chain_manager")
+image_similarity_module = importlib.import_module(f"{PACKAGE_NAME}.core.image_similarity")
 video_manager_module = importlib.import_module(f"{PACKAGE_NAME}.core.video_manager")
 main_module = importlib.import_module(f"{PACKAGE_NAME}.main")
 
@@ -138,6 +144,9 @@ PluginConfig = models_module.PluginConfig
 _normalize_api_type = models_module._normalize_api_type
 ChainRunResult = chain_manager_module.ChainRunResult
 ChainManager = chain_manager_module.ChainManager
+compare_image_to_refs = image_similarity_module.compare_image_to_refs
+dhash_bytes = image_similarity_module.dhash_bytes
+hamming_distance = image_similarity_module.hamming_distance
 OmniDrawPlugin = main_module.OmniDrawPlugin
 VideoManager = video_manager_module.VideoManager
 extract_error_message = base_module.extract_error_message
@@ -154,6 +163,24 @@ OpenAIChatProvider = openai_chat_module.OpenAIChatProvider
 
 def _long_b64() -> str:
     return base64.b64encode(b"image-bytes" * 20).decode("ascii")
+
+
+def _gradient_png_bytes(reverse: bool = False, size: tuple[int, int] = (32, 32)) -> bytes:
+    width, height = size
+    image = PILImage.new("RGB", size)
+    for x in range(width):
+        value = int(255 * x / max(1, width - 1))
+        if reverse:
+            value = 255 - value
+        for y in range(height):
+            image.putpixel((x, y), (value, value, value))
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _gradient_data_url(reverse: bool = False, size: tuple[int, int] = (32, 32)) -> str:
+    return "data:image/png;base64," + base64.b64encode(_gradient_png_bytes(reverse, size)).decode("ascii")
 
 
 class FakeResponse:
@@ -403,10 +430,12 @@ class CustomEndpointHelpersTest(unittest.TestCase):
 
 class GenerationMetadataConfigTest(unittest.TestCase):
     def test_generation_metadata_toggles_default_to_hidden(self):
-        config = PluginConfig.from_dict({}, str(PLUGIN_DIR))
+        config = PluginConfig.from_dict({}, str(TEST_DATA_DIR))
 
         self.assertFalse(config.show_generation_time)
         self.assertFalse(config.show_request_model)
+        self.assertFalse(config.enable_ref_similarity_fallback)
+        self.assertEqual(config.ref_similarity_threshold, 5)
 
     def test_generation_metadata_toggles_are_independent(self):
         config = PluginConfig.from_dict(
@@ -414,11 +443,42 @@ class GenerationMetadataConfigTest(unittest.TestCase):
                 "show_generation_time": True,
                 "show_request_model": False,
             },
-            str(PLUGIN_DIR),
+            str(TEST_DATA_DIR),
         )
 
         self.assertTrue(config.show_generation_time)
         self.assertFalse(config.show_request_model)
+
+    def test_reference_similarity_config_is_normalized(self):
+        config = PluginConfig.from_dict(
+            {
+                "router_config": {
+                    "enable_ref_similarity_fallback": "true",
+                    "ref_similarity_threshold": 999,
+                },
+            },
+            str(TEST_DATA_DIR),
+        )
+
+        self.assertTrue(config.enable_ref_similarity_fallback)
+        self.assertEqual(config.ref_similarity_threshold, 20)
+
+    def test_ref_similarity_config_defaults_and_clamps_threshold(self):
+        default_config = PluginConfig.from_dict({}, str(TEST_DATA_DIR))
+        clamped_config = PluginConfig.from_dict(
+            {
+                "router_config": {
+                    "enable_ref_similarity_fallback": True,
+                    "ref_similarity_threshold": 99,
+                }
+            },
+            str(TEST_DATA_DIR),
+        )
+
+        self.assertFalse(default_config.enable_ref_similarity_fallback)
+        self.assertEqual(default_config.ref_similarity_threshold, 5)
+        self.assertTrue(clamped_config.enable_ref_similarity_fallback)
+        self.assertEqual(clamped_config.ref_similarity_threshold, 20)
 
 
 class RuntimeConfigKeyTest(unittest.TestCase):
@@ -445,6 +505,15 @@ class RuntimeConfigKeyTest(unittest.TestCase):
         self.assertLess(app_js.index('"gemini_official"'), app_js.index('"custom_endpoint"'))
         self.assertIn("GEMINI_OFFICIAL_BASE_URL", app_js)
         self.assertNotIn("return applyImageProviderDefaults({", app_js)
+
+    def test_reference_similarity_controls_exist_on_config_page(self):
+        index_html = (PLUGIN_DIR / "pages" / "插件配置" / "index.html").read_text(encoding="utf-8")
+        app_js = (PLUGIN_DIR / "pages" / "插件配置" / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn('id="ref_similarity_enable"', index_html)
+        self.assertIn('id="ref_similarity_threshold"', index_html)
+        self.assertIn("enable_ref_similarity_fallback", app_js)
+        self.assertIn("ref_similarity_threshold", app_js)
 
     def test_tests_directory_is_not_gitignored(self):
         gitignore = (PLUGIN_DIR / ".gitignore").read_text(encoding="utf-8")
@@ -619,7 +688,7 @@ class ChainManagerMetadataTest(unittest.IsolatedAsyncioTestCase):
                 ],
                 "router_config": {"chain_text2img": "primary,backup"},
             },
-            str(PLUGIN_DIR),
+            str(TEST_DATA_DIR),
         )
         calls = []
 
@@ -667,7 +736,7 @@ class ChainManagerMetadataTest(unittest.IsolatedAsyncioTestCase):
                 ],
                 "router_config": {"chain_text2img": "gemini"},
             },
-            str(PLUGIN_DIR),
+            str(TEST_DATA_DIR),
         )
         calls = []
 
@@ -690,11 +759,139 @@ class ChainManagerMetadataTest(unittest.IsolatedAsyncioTestCase):
             chain_manager_module.create_provider = original_create_provider
 
 
+class ImageSimilarityTest(unittest.IsolatedAsyncioTestCase):
+    async def test_dhash_matches_resized_reencoded_image(self):
+        left = _gradient_png_bytes(reverse=False, size=(32, 32))
+        right = _gradient_png_bytes(reverse=False, size=(96, 48))
+
+        self.assertLessEqual(hamming_distance(dhash_bytes(left), dhash_bytes(right)), 5)
+
+    async def test_dhash_rejects_visually_different_image(self):
+        left = _gradient_png_bytes(reverse=False)
+        right = _gradient_png_bytes(reverse=True)
+
+        self.assertGreater(hamming_distance(dhash_bytes(left), dhash_bytes(right)), 20)
+
+    async def test_compare_matches_any_reference_image(self):
+        generated = _gradient_data_url(reverse=False, size=(96, 48))
+        refs = [_gradient_data_url(reverse=True), _gradient_data_url(reverse=False)]
+
+        result = await compare_image_to_refs(generated, refs, session=object(), threshold=5)
+
+        self.assertTrue(result.matched)
+        self.assertEqual(result.ref_index, 2)
+
+
+class ChainManagerRefSimilarityFallbackTest(unittest.IsolatedAsyncioTestCase):
+    def _config(self, enabled=True):
+        return PluginConfig.from_dict(
+            {
+                "providers": [
+                    {
+                        "id": "primary",
+                        "api_type": "openai_image",
+                        "base_url": "https://api.example.com/v1",
+                        "api_keys": "key-1",
+                        "model": "primary-model",
+                    },
+                    {
+                        "id": "backup",
+                        "api_type": "openai_image",
+                        "base_url": "https://api.example.com/v1",
+                        "api_keys": "key-2",
+                        "model": "backup-model",
+                    },
+                ],
+                "router_config": {
+                    "chain_text2img": "primary,backup",
+                    "enable_ref_similarity_fallback": enabled,
+                    "ref_similarity_threshold": 5,
+                },
+            },
+            str(TEST_DATA_DIR),
+        )
+
+    async def test_similar_primary_result_falls_back_to_backup(self):
+        reference = _gradient_data_url(reverse=False)
+        results = {
+            "primary": reference,
+            "backup": _gradient_data_url(reverse=True),
+        }
+        calls = []
+
+        class FakeProvider:
+            def __init__(self, provider_config):
+                self.provider_config = provider_config
+
+            async def generate_image(self, prompt, **kwargs):
+                calls.append(self.provider_config.id)
+                return results[self.provider_config.id]
+
+        original_create_provider = chain_manager_module.create_provider
+        chain_manager_module.create_provider = lambda provider_config, session: FakeProvider(provider_config)
+        try:
+            manager = ChainManager(self._config(enabled=True), session=object())
+            result = await manager.run_chain_with_metadata("text2img", "edit it", user_refs=[reference])
+
+            self.assertEqual(result.provider_id, "backup")
+            self.assertEqual(result.image_url, results["backup"])
+            self.assertEqual(calls, ["primary", "backup"])
+        finally:
+            chain_manager_module.create_provider = original_create_provider
+
+    async def test_similarity_check_disabled_accepts_primary_result(self):
+        reference = _gradient_data_url(reverse=False)
+        calls = []
+
+        class FakeProvider:
+            def __init__(self, provider_config):
+                self.provider_config = provider_config
+
+            async def generate_image(self, prompt, **kwargs):
+                calls.append(self.provider_config.id)
+                return reference
+
+        original_create_provider = chain_manager_module.create_provider
+        chain_manager_module.create_provider = lambda provider_config, session: FakeProvider(provider_config)
+        try:
+            manager = ChainManager(self._config(enabled=False), session=object())
+            result = await manager.run_chain_with_metadata("text2img", "edit it", user_refs=[reference])
+
+            self.assertEqual(result.provider_id, "primary")
+            self.assertEqual(calls, ["primary"])
+        finally:
+            chain_manager_module.create_provider = original_create_provider
+
+    async def test_similarity_check_failure_does_not_block_generation(self):
+        reference = _gradient_data_url(reverse=False)
+        calls = []
+
+        class FakeProvider:
+            def __init__(self, provider_config):
+                self.provider_config = provider_config
+
+            async def generate_image(self, prompt, **kwargs):
+                calls.append(self.provider_config.id)
+                return "https://cdn.example.com/generated.png"
+
+        original_create_provider = chain_manager_module.create_provider
+        chain_manager_module.create_provider = lambda provider_config, session: FakeProvider(provider_config)
+        try:
+            manager = ChainManager(self._config(enabled=True), session=object())
+            result = await manager.run_chain_with_metadata("text2img", "edit it", user_refs=[reference])
+
+            self.assertEqual(result.provider_id, "primary")
+            self.assertEqual(result.image_url, "https://cdn.example.com/generated.png")
+            self.assertEqual(calls, ["primary"])
+        finally:
+            chain_manager_module.create_provider = original_create_provider
+
+
 class VideoSuccessMetadataTest(unittest.TestCase):
     def test_success_text_respects_metadata_toggles(self):
         config = PluginConfig.from_dict(
             {"show_generation_time": True, "show_request_model": False},
-            str(PLUGIN_DIR),
+            str(TEST_DATA_DIR),
         )
         text = VideoManager(config)._build_success_text(65.2, "veo-3")
 
@@ -705,7 +902,7 @@ class VideoSuccessMetadataTest(unittest.TestCase):
 
         config = PluginConfig.from_dict(
             {"show_generation_time": False, "show_request_model": True},
-            str(PLUGIN_DIR),
+            str(TEST_DATA_DIR),
         )
         manager = VideoManager(config)
         provider = ProviderConfig(
@@ -727,7 +924,7 @@ class VideoSuccessMetadataTest(unittest.TestCase):
     def test_success_text_can_hide_metadata_for_llm_tools(self):
         config = PluginConfig.from_dict(
             {"show_generation_time": True, "show_request_model": True},
-            str(PLUGIN_DIR),
+            str(TEST_DATA_DIR),
         )
         text = VideoManager(config)._build_success_text(65.2, "veo-3", include_metadata=False)
 

@@ -45,7 +45,13 @@ const mockConfig = {
         max_batch_count: 0,
         optimizer_custom_prompt: ""
     },
-    router_config: { chain_text2img: "node_1", chain_selfie: "node_1", chain_video: "video_node_1" },
+    router_config: {
+        chain_text2img: "node_1",
+        chain_selfie: "node_1",
+        chain_video: "video_node_1",
+        enable_ref_similarity_fallback: false,
+        ref_similarity_threshold: 5
+    },
     presets: ["写真:daily smartphone portrait --size 1024x1024"],
     providers: [
         { id: "node_1", api_type: "openai_image", base_url: "https://api.example.com/v1", model: "gpt-image-1", available_models: ["gpt-image-1", "dall-e-3"], timeout: 60, api_keys: "" }
@@ -181,6 +187,12 @@ function applyImageProviderDefaults(provider) {
 function readNonnegativeIntInput(id, fallback = 0) {
     const parsed = parseInt(byId(id)?.value, 10);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+function clampInt(value, fallback, min, max) {
+    const parsed = parseInt(value, 10);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(min, parsed));
 }
 
 function normalizeBool(value) {
@@ -933,6 +945,8 @@ function bindBasicFields() {
     byId("route_img").value = routePrimary("text2img") || "node_1";
     byId("route_selfie").value = routePrimary("selfie") || "node_1";
     byId("route_video").value = routePrimary("video") || "video_node_1";
+    byId("ref_similarity_enable").checked = Boolean(state.router_config.enable_ref_similarity_fallback);
+    byId("ref_similarity_threshold").value = clampInt(state.router_config.ref_similarity_threshold, 5, 0, 20);
     bindPersonaFields();
     byId("opt_enable").checked = Boolean(state.optimizer_config.enable_optimizer);
     byId("opt_style").value = state.optimizer_config.optimizer_style || "手机日常原生感";
@@ -970,6 +984,8 @@ function readBasicFields() {
     syncRouteFromHidden("text2img");
     syncRouteFromHidden("selfie");
     syncRouteFromHidden("video");
+    state.router_config.enable_ref_similarity_fallback = byId("ref_similarity_enable").checked;
+    state.router_config.ref_similarity_threshold = clampInt(byId("ref_similarity_threshold").value, 5, 0, 20);
     writeActivePersonaFieldsFromForm();
     state.optimizer_config.enable_optimizer = byId("opt_enable").checked;
     state.optimizer_config.optimizer_style = byId("opt_style").value;
@@ -1427,6 +1443,8 @@ async function init() {
     state.router_config.chain_text2img = joinChain(splitChain(deepFind(route, ["chain_text2img"], "node_1"))) || "node_1";
     state.router_config.chain_selfie = joinChain(splitChain(deepFind(route, ["chain_selfie"], "node_1"))) || "node_1";
     state.router_config.chain_video = joinChain(splitChain(deepFind(route, ["chain_video"], "video_node_1"))) || "video_node_1";
+    state.router_config.enable_ref_similarity_fallback = normalizeBool(deepFind(route, ["enable_ref_similarity_fallback"], false));
+    state.router_config.ref_similarity_threshold = clampInt(deepFind(route, ["ref_similarity_threshold"], 5), 5, 0, 20);
     state.route_backup_enabled = {
         text2img: splitChain(state.router_config.chain_text2img).length > 1,
         selfie: splitChain(state.router_config.chain_selfie).length > 1,

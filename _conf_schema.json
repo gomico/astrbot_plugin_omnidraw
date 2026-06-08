@@ -145,6 +145,18 @@
         "hint": "默认 node_1。第一个 ID 是人设自拍主节点，后面的 ID 是备用节点；自拍会使用当前人设的参考图组。",
         "default": "node_1"
       },
+      "enable_ref_similarity_fallback": {
+        "description": "参考图原样返回检测",
+        "type": "bool",
+        "hint": "启用后，带参考图的图生图/自拍如果返回图与参考图视觉高度相同，会自动切换到备用图像节点。默认关闭。",
+        "default": false
+      },
+      "ref_similarity_threshold": {
+        "description": "原样返回检测阈值",
+        "type": "number",
+        "hint": "dHash 汉明距离阈值，范围 0-20。数值越大越容易判定为原样返回，建议从 5 开始。",
+        "default": 5
+      },
       "chain_video": {
         "description": "视频链路",
         "type": "string",

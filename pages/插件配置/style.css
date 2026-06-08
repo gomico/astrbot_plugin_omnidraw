@@ -492,6 +492,10 @@ body.is-dirty .save-state {
     grid-column: 1 / -1;
 }
 
+.compact-number {
+    width: min(140px, 100%);
+}
+
 label {
     color: var(--text-muted);
     font-size: 12px;

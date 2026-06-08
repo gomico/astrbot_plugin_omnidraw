@@ -478,6 +478,8 @@ class OmniDrawPlugin(Star):
                 "chain_text2img": "node_1",
                 "chain_selfie": "node_1",
                 "chain_video": "video_node_1",
+                "enable_ref_similarity_fallback": False,
+                "ref_similarity_threshold": 5,
             }
             for key, default in route_defaults.items():
                 value = router_config.get(key)

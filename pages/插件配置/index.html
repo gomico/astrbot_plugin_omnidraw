@@ -379,6 +379,21 @@
                             </div>
                             <input type="hidden" id="route_video" />
                         </div>
+                        <div class="route-row">
+                            <label>原样返回检测</label>
+                            <div class="route-control">
+                                <div class="route-main-line">
+                                    <label class="route-backup-panel" for="ref_similarity_enable">
+                                        <span>启用检测</span>
+                                        <input type="checkbox" id="ref_similarity_enable" class="ios-switch" />
+                                    </label>
+                                    <div class="form-group compact-number">
+                                        <label>阈值</label>
+                                        <input type="number" id="ref_similarity_threshold" class="input-glass" min="0" max="20" step="1" />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </article>
             </section>

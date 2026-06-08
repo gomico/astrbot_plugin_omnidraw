@@ -60,6 +60,8 @@ class PluginConfig:
     providers: List[ProviderConfig]
     video_providers: List[ProviderConfig]
     chains: Dict[str, List[str]]
+    enable_ref_similarity_fallback: bool
+    ref_similarity_threshold: int
     presets: Dict[str, str]
     enable_optimizer: bool
     optimizer_model: str
@@ -150,6 +152,13 @@ class PluginConfig:
             "video": _parse_chain(router_conf.get("chain_video", "video_node_1")),
             "optimizer": _parse_chain(opt_conf.get("chain_optimizer", "node_1")),
         }
+        enable_ref_similarity_fallback = _to_bool(router_conf.get("enable_ref_similarity_fallback", False))
+        ref_similarity_threshold = min(
+            20,
+            _to_int(router_conf.get("ref_similarity_threshold", 5), 5, minimum=0),
+        )
+        router_conf["enable_ref_similarity_fallback"] = enable_ref_similarity_fallback
+        router_conf["ref_similarity_threshold"] = ref_similarity_threshold
 
         optimizer_model = str(opt_conf.get("optimizer_model", "")).strip()
         if not optimizer_model and providers:
@@ -232,6 +241,8 @@ class PluginConfig:
             providers=providers,
             video_providers=video_providers,
             chains=chains,
+            enable_ref_similarity_fallback=enable_ref_similarity_fallback,
+            ref_similarity_threshold=ref_similarity_threshold,
             presets=presets_dict,
             enable_optimizer=_to_bool(opt_conf.get("enable_optimizer", True)),
             optimizer_model=optimizer_model or "gpt-4o-mini",

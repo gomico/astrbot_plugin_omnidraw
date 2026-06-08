@@ -9,6 +9,7 @@ from astrbot.api import logger
 from ..constants import APIType
 from ..models import PluginConfig
 from ..providers import create_provider
+from .image_similarity import compare_image_to_refs
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,20 @@ class ChainManager:
     def _effective_request_model(self, default_model: str, kwargs: Any) -> str:
         override = kwargs.get("model") if isinstance(kwargs, dict) else None
         return str(override or default_model or "").strip()
+
+    def _reference_images_for_similarity(self, chain_name: str, kwargs: Any) -> list[str]:
+        if chain_name not in {"text2img", "selfie"}:
+            return []
+        refs = []
+        for key in ("user_refs", "persona_refs"):
+            value = kwargs.get(key)
+            if isinstance(value, (list, tuple)):
+                refs.extend(str(item).strip() for item in value if str(item).strip())
+        for key in ("user_ref", "persona_ref"):
+            value = str(kwargs.get(key) or "").strip()
+            if value:
+                refs.append(value)
+        return refs
 
     async def run_chain_with_metadata(self, chain_name: str, prompt: str, **kwargs: Any) -> ChainRunResult:
         raw_chain = self.config.chains.get(chain_name)
@@ -70,6 +85,29 @@ class ChainManager:
             try:
                 provider = create_provider(provider_config, self.session)
                 result = await provider.generate_image(prompt, **kwargs)
+                reference_images = self._reference_images_for_similarity(chain_name, kwargs)
+                if self.config.enable_ref_similarity_fallback and reference_images:
+                    try:
+                        check = await compare_image_to_refs(
+                            result,
+                            reference_images,
+                            self.session,
+                            self.config.ref_similarity_threshold,
+                        )
+                    except Exception as similarity_error:
+                        logger.warning(
+                            f"⚠️ [Chain] 节点 [{provider_id}] 返回图相似度检测失败，保留本次结果: {similarity_error!r}"
+                        )
+                    else:
+                        if check.matched:
+                            detail = (
+                                f"{provider_id}: 返回图与第 {check.ref_index} 张参考图过于相似"
+                                f" (dHash 距离 {check.distance}, 阈值 {self.config.ref_similarity_threshold})"
+                            )
+                            last_error = detail
+                            skipped_errors.append(detail)
+                            logger.warning(f"⚠️ [Chain] {detail}，正在尝试切换到下一个备用节点...")
+                            continue
                 logger.info(f"✅ [Chain] 节点 [{provider_id}] 创作成功！")
                 return ChainRunResult(
                     image_url=result,
